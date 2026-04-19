@@ -3,6 +3,7 @@ package multicall
 import (
 	"context"
 	"fmt"
+	"log"
 	"math/big"
 
 	"github.com/0x0001/multicall/bindings"
@@ -55,6 +56,7 @@ type Config struct {
 	BatchSize    int            // Max calls per batch
 	Concurrency  int            // Concurrent batch count
 	AllowFailure bool           // Whether to allow individual call failures by default
+	Aggregate    bool           // Use aggregate instead of aggregate3 (reverts on any failure)
 }
 
 // Multicall client
@@ -83,7 +85,23 @@ func WithConcurrency(n int) Option {
 
 // WithAllowFailure sets whether to allow individual call failures by default
 func WithAllowFailure(allow bool) Option {
-	return func(c *Config) { c.AllowFailure = allow }
+	return func(c *Config) {
+		if c.Aggregate && allow {
+			log.Println("multicall: warning: AllowFailure has no effect when Aggregate is enabled")
+		}
+		c.AllowFailure = allow
+	}
+}
+
+// WithAggregate uses the aggregate method instead of aggregate3.
+// Aggregate reverts the entire batch if any single call fails.
+func WithAggregate() Option {
+	return func(c *Config) {
+		if c.AllowFailure {
+			log.Println("multicall: warning: AllowFailure has no effect when Aggregate is enabled")
+		}
+		c.Aggregate = true
+	}
 }
 
 // New creates a Multicall client
@@ -151,4 +169,36 @@ func (mc *Multicall) aggregate3(ctx context.Context, calls []call, blockNumber *
 	}
 
 	return codec.UnpackAggregate3(output)
+}
+
+// aggregate makes a single aggregate call to the Multicall3 contract.
+// Unlike aggregate3, aggregate reverts if any call fails and returns blockNumber.
+func (mc *Multicall) aggregate(ctx context.Context, calls []call, blockNumber *big.Int) (bindings.AggregateOutput, error) {
+	if len(calls) == 0 {
+		return bindings.AggregateOutput{}, nil
+	}
+
+	params := make([]bindings.Multicall3Call, len(calls))
+	for i, c := range calls {
+		params[i] = bindings.Multicall3Call{
+			Target:   c.target,
+			CallData: c.calldata,
+		}
+	}
+
+	packed, err := codec.TryPackAggregate(params)
+	if err != nil {
+		return bindings.AggregateOutput{}, fmt.Errorf("multicall: pack aggregate: %w", err)
+	}
+
+	addr := mc.config.Address
+	output, err := mc.caller.CallContract(ctx, ethereum.CallMsg{
+		To:   &addr,
+		Data: packed,
+	}, blockNumber)
+	if err != nil {
+		return bindings.AggregateOutput{}, fmt.Errorf("multicall: call aggregate: %w", err)
+	}
+
+	return codec.UnpackAggregate(output)
 }

@@ -77,18 +77,28 @@ func (b *Batch) Execute(ctx context.Context) error {
 	return nil
 }
 
-// executeChunk executes a single chunk
+// executeChunk executes a single chunk using the configured aggregate method
 func (b *Batch) executeChunk(ctx context.Context, calls []call) error {
+	if b.mc.config.Aggregate {
+		return b.executeAggregate(ctx, calls)
+	}
+	return b.executeAggregate3(ctx, calls)
+}
+
+// resolveError propagates a chunk-level error to all calls
+func resolveError(calls []call, err error) {
+	for _, c := range calls {
+		c.resolve(nil, err)
+	}
+}
+
+func (b *Batch) executeAggregate3(ctx context.Context, calls []call) error {
 	results, err := b.mc.aggregate3(ctx, calls, b.blockNumber)
 	if err != nil {
-		// Entire batch failed, notify all calls
-		for _, c := range calls {
-			c.resolve(nil, err)
-		}
+		resolveError(calls, err)
 		return err
 	}
 
-	// Dispatch results one by one
 	for i, c := range calls {
 		if i >= len(results) {
 			c.resolve(nil, ErrResultMissing)
@@ -100,6 +110,23 @@ func (b *Batch) executeChunk(ctx context.Context, calls []call) error {
 		} else {
 			c.resolve(r.ReturnData, nil)
 		}
+	}
+	return nil
+}
+
+func (b *Batch) executeAggregate(ctx context.Context, calls []call) error {
+	output, err := b.mc.aggregate(ctx, calls, b.blockNumber)
+	if err != nil {
+		resolveError(calls, err)
+		return err
+	}
+
+	for i, c := range calls {
+		if i >= len(output.ReturnData) {
+			c.resolve(nil, ErrResultMissing)
+			continue
+		}
+		c.resolve(output.ReturnData[i], nil)
 	}
 	return nil
 }

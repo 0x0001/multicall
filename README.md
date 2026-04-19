@@ -142,6 +142,16 @@ mc := multicall.New(client,
 )
 ```
 
+### Aggregate Method
+
+By default, the library uses `aggregate3` which returns per-call success/failure status. Use `WithAggregate()` to switch to the `aggregate` method, which reverts the entire batch if any single call fails:
+
+```go
+mc := multicall.New(client, multicall.WithAggregate())
+```
+
+**Note:** `WithAggregate` is incompatible with `AllowFailure` — `aggregate` does not support per-call failure tolerance. A warning is logged if both are used together.
+
 ## Advanced Usage
 
 ### Multicall3 Built-in Methods
