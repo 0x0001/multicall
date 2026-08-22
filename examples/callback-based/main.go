@@ -27,7 +27,7 @@ func main() {
 	// Connect to Ethereum RPC
 	rpcURL := os.Getenv("ETH_RPC_URL")
 	if rpcURL == "" {
-		rpcURL = "https://eth.llamarpc.com"
+		rpcURL = "https://ethereum-rpc.publicnode.com"
 	}
 
 	client, err := ethclient.Dial(rpcURL)
@@ -60,7 +60,7 @@ func main() {
 		info := &TokenInfo{Address: t.Address}
 		results[t.Name] = info
 
-		multicall.AddWithCallback(batch, t.Address,
+		batch.AddWithCallback(t.Address,
 			erc20.TryPackName,
 			erc20.UnpackName,
 			func(name string, err error) {
@@ -74,7 +74,7 @@ func main() {
 			},
 		)
 
-		multicall.AddWithCallback(batch, t.Address,
+		batch.AddWithCallback(t.Address,
 			erc20.TryPackSymbol,
 			erc20.UnpackSymbol,
 			func(symbol string, err error) {
@@ -88,7 +88,7 @@ func main() {
 			},
 		)
 
-		multicall.AddWithCallback(batch, t.Address,
+		batch.AddWithCallback(t.Address,
 			erc20.TryPackDecimals,
 			erc20.UnpackDecimals,
 			func(decimals uint8, err error) {

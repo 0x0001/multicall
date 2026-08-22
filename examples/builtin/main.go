@@ -18,7 +18,7 @@ func main() {
 	// Connect to Ethereum RPC
 	rpcURL := os.Getenv("ETH_RPC_URL")
 	if rpcURL == "" {
-		rpcURL = "https://eth.llamarpc.com"
+		rpcURL = "https://ethereum-rpc.publicnode.com"
 	}
 
 	client, err := ethclient.Dial(rpcURL)
@@ -39,39 +39,39 @@ func main() {
 	// Use built-in TryPack/Unpack functions directly
 	// These are package-level functions for convenience
 
-	blockNumber := multicall.Add(batch, multicallAddr,
+	blockNumber := batch.Add(multicallAddr,
 		multicall.TryPackGetBlockNumber,
 		multicall.UnpackGetBlockNumber,
 	)
 
-	chainId := multicall.Add(batch, multicallAddr,
+	chainId := batch.Add(multicallAddr,
 		multicall.TryPackGetChainId,
 		multicall.UnpackGetChainId,
 	)
 
-	basefee := multicall.Add(batch, multicallAddr,
+	basefee := batch.Add(multicallAddr,
 		multicall.TryPackGetBasefee,
 		multicall.UnpackGetBasefee,
 	)
 
-	timestamp := multicall.Add(batch, multicallAddr,
+	timestamp := batch.Add(multicallAddr,
 		multicall.TryPackGetCurrentBlockTimestamp,
 		multicall.UnpackGetCurrentBlockTimestamp,
 	)
 
 	// Query ETH balances using built-in functions
-	vitalikBalance := multicall.Add(batch, multicallAddr,
+	vitalikBalance := batch.Add(multicallAddr,
 		func() ([]byte, error) { return multicall.TryPackGetEthBalance(vitalik) },
 		multicall.UnpackGetEthBalance,
 	)
 
-	uniswapBalance := multicall.Add(batch, multicallAddr,
+	uniswapBalance := batch.Add(multicallAddr,
 		func() ([]byte, error) { return multicall.TryPackGetEthBalance(uniswap) },
 		multicall.UnpackGetEthBalance,
 	)
 
 	// Get last block hash
-	lastBlockHash := multicall.Add(batch, multicallAddr,
+	lastBlockHash := batch.Add(multicallAddr,
 		multicall.TryPackGetLastBlockHash,
 		multicall.UnpackGetLastBlockHash,
 	)

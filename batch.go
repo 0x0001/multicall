@@ -31,6 +31,18 @@ func (b *Batch) Len() int {
 	return len(b.calls)
 }
 
+// appendCall locks the batch and appends a packed call with its resolve closure
+func (b *Batch) appendCall(addr common.Address, calldata []byte, resolve func(data []byte, err error)) {
+	b.mu.Lock()
+	b.calls = append(b.calls, call{
+		target:       addr,
+		calldata:     calldata,
+		allowFailure: b.mc.config.AllowFailure,
+		resolve:      resolve,
+	})
+	b.mu.Unlock()
+}
+
 // Execute executes all calls in the batch, automatically chunked and concurrent
 // Errors are dispatched to each Result/callback via resolve; return value only reflects chunk-level RPC errors
 func (b *Batch) Execute(ctx context.Context) error {

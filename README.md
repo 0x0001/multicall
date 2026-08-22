@@ -6,11 +6,13 @@ A Go library for batch calling Ethereum contracts using Multicall3 and abigen v2
 
 - **Type-safe** contract calls with abigen v2 generated code
 - **Generic `Result[T]`** for compile-time type safety, no type assertions needed
+- **Generic methods on `Batch`** (`batch.Add(...)`) — powered by Go 1.27 type-parameterized methods
 - **Works with any contract** - compatible with all abigen v2 bindings
 - **Automatic chunking** - large batches are split automatically
 - **Concurrent execution** - chunks run in parallel for better performance
 - **Simple API** - just pass `TryPack*` and `Unpack*` functions
 - **Revert reason decoding** for debugging failed calls
+- **One-command migration** - the bundled `multicallfix` tool rewrites old `multicall.Add(batch, ...)` call sites automatically
 
 ```bash
 go get github.com/0x0001/multicall
@@ -33,7 +35,7 @@ import (
 )
 
 func main() {
-    client, _ := ethclient.Dial("https://eth.llamarpc.com")
+    client, _ := ethclient.Dial("https://ethereum-rpc.publicnode.com")
     mc := multicall.New(client)
     batch := mc.NewBatch()
 
@@ -45,8 +47,8 @@ func main() {
     erc20 := bindings.NewErc20()
 
     // Add calls to batch
-    usdtName := multicall.Add(batch, usdtAddr, erc20.TryPackName, erc20.UnpackName)
-    usdcName := multicall.Add(batch, usdcAddr, erc20.TryPackName, erc20.UnpackName)
+    usdtName := batch.Add(usdtAddr, erc20.TryPackName, erc20.UnpackName)
+    usdcName := batch.Add(usdcAddr, erc20.TryPackName, erc20.UnpackName)
 
     // Execute all calls in a single RPC request
     if err := batch.Execute(context.Background()); err != nil {
@@ -58,16 +60,34 @@ func main() {
 }
 ```
 
+## Migrating from v0.0.x
+
+Earlier versions exposed `Add`, `AddWithCallback` and `AddCall` as package-level generic functions taking the batch as their first argument (`multicall.Add(batch, ...)`), because Go did not yet allow methods to have type parameters. Go 1.27 lifted that restriction, so these are now methods on `*Batch`. Note that this version requires a Go 1.27+ toolchain — modules on older toolchains must stay on v0.0.x.
+
+The old package-level functions still work but are deprecated. Run the bundled fixer once in your own module to rewrite every call site automatically (it also removes the `multicall` import from files that no longer need it):
+
+```bash
+go run github.com/0x0001/multicall/cmd/multicallfix@latest -fix ./...
+```
+
+```go
+// before                                          // after
+usdtName := multicall.Add(batch, usdtAddr,    →    usdtName := batch.Add(usdtAddr,
+    erc20.TryPackName, erc20.UnpackName)                erc20.TryPackName, erc20.UnpackName)
+```
+
+Why not plain `go fix ./...`? The deprecated shims are marked `//go:fix inline`, but the inline analyzer in current Go toolchains does not yet support type-parameter inference on generic call sites, so plain `go fix` only rewrites the non-generic `AddCall`. The shims keep their directives so that plain `go fix` picks them up automatically once the toolchain gains generic inlining; until then, `multicallfix` covers all three functions.
+
 ## Usage Patterns
 
 The library provides two patterns for handling multicall results.
 
-### Pattern 1: Result-Based (`Add`)
+### Pattern 1: Result-Based (`batch.Add`)
 
 Get a `Result` reference and read it after `Execute()`:
 
 ```go
-result := multicall.Add(batch, contractAddr,
+result := batch.Add(contractAddr,
     erc20.TryPackName,
     erc20.UnpackName,
 )
@@ -76,12 +96,12 @@ batch.Execute(context.Background())
 fmt.Println(result.Value) // access the result
 ```
 
-### Pattern 2: Callback-Based (`AddWithCallback`)
+### Pattern 2: Callback-Based (`batch.AddWithCallback`)
 
 Provide a callback that receives the result automatically:
 
 ```go
-multicall.AddWithCallback(batch, contractAddr,
+batch.AddWithCallback(contractAddr,
     erc20.TryPackName,
     erc20.UnpackName,
     func(name string, err error) {
@@ -120,7 +140,7 @@ import "github.com/user/project/mycontract"
 
 contract := mycontract.NewMyContract()
 
-result := multicall.Add(batch, contractAddr,
+result := batch.Add(contractAddr,
     contract.TryPackMyMethod,
     contract.UnpackMyMethod,
 )
@@ -163,12 +183,12 @@ import "github.com/0x0001/multicall"
 
 multicallAddr := common.HexToAddress(multicall.DefaultMulticall3Address)
 
-blockNumber := multicall.Add(batch, multicallAddr,
+blockNumber := batch.Add(multicallAddr,
     multicall.TryPackGetBlockNumber,
     multicall.UnpackGetBlockNumber,
 )
 
-balance := multicall.Add(batch, multicallAddr,
+balance := batch.Add(multicallAddr,
     func() ([]byte, error) { return multicall.TryPackGetEthBalance(addr) },
     multicall.UnpackGetEthBalance,
 )
@@ -193,7 +213,7 @@ batch.Execute(context.Background())
 When you only need success/failure status:
 
 ```go
-result := multicall.AddCall(batch, contractAddr,
+result := batch.AddCall(contractAddr,
     myContract.TryPackMyMethod,
 )
 

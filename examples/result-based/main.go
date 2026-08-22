@@ -18,7 +18,7 @@ func main() {
 	// Connect to Ethereum RPC
 	rpcURL := os.Getenv("ETH_RPC_URL")
 	if rpcURL == "" {
-		rpcURL = "https://eth.llamarpc.com"
+		rpcURL = "https://ethereum-rpc.publicnode.com"
 	}
 
 	client, err := ethclient.Dial(rpcURL)
@@ -38,32 +38,32 @@ func main() {
 	erc20 := bindings.NewErc20()
 
 	// Add calls - returns Result pointers
-	usdtName := multicall.Add(batch, usdtAddr,
+	usdtName := batch.Add(usdtAddr,
 		erc20.TryPackName,
 		erc20.UnpackName,
 	)
 
-	usdtSymbol := multicall.Add(batch, usdtAddr,
+	usdtSymbol := batch.Add(usdtAddr,
 		erc20.TryPackSymbol,
 		erc20.UnpackSymbol,
 	)
 
-	usdcName := multicall.Add(batch, usdcAddr,
+	usdcName := batch.Add(usdcAddr,
 		erc20.TryPackName,
 		erc20.UnpackName,
 	)
 
-	usdcSymbol := multicall.Add(batch, usdcAddr,
+	usdcSymbol := batch.Add(usdcAddr,
 		erc20.TryPackSymbol,
 		erc20.UnpackSymbol,
 	)
 
-	wethName := multicall.Add(batch, wethAddr,
+	wethName := batch.Add(wethAddr,
 		erc20.TryPackName,
 		erc20.UnpackName,
 	)
 
-	wethDecimals := multicall.Add(batch, wethAddr,
+	wethDecimals := batch.Add(wethAddr,
 		erc20.TryPackDecimals,
 		erc20.UnpackDecimals,
 	)
