@@ -9,15 +9,8 @@ type Result[T any] struct {
 	Ok    bool // Whether the call succeeded
 }
 
-// Add adds a call to the batch, returns a Result reference
-// pack: abigen v2 TryPack* method (or wrapper closure)
-// unpack: abigen v2 Unpack* method
-//
-// Usage:
-//
-//	r := batch.Add(pairAddr, pair.TryPackGetReserves, pair.UnpackGetReserves)
-//	batch.Execute(ctx)
-//	fmt.Println(r.Value.Reserve0)
+// Add adds a call to the batch and returns a Result reference, readable
+// after Execute. pack is an abigen v2 TryPack* method, unpack its Unpack*.
 func (b *Batch) Add[T any](
 	addr common.Address,
 	pack func() ([]byte, error),
@@ -31,24 +24,8 @@ func (b *Batch) Add[T any](
 	return r
 }
 
-// AddWithCallback adds a call to the batch, automatically dispatches results via callback on Execute
-// Suitable for batch operations, no need to process results in an external loop
-//
-// Usage:
-//
-//	for _, p := range pairs {
-//	    info := &PairInfo{Address: p.Address}
-//	    batch.AddWithCallback(p.Address,
-//	        pair.TryPackGetReserves,
-//	        pair.UnpackGetReserves,
-//	        func(r GetReservesOutput, err error) {
-//	            if err != nil { return }
-//	            info.Reserve0 = r.Reserve0
-//	            info.Reserve1 = r.Reserve1
-//	        },
-//	    )
-//	}
-//	batch.Execute(ctx)
+// AddWithCallback adds a call whose callback receives the unpacked result
+// (or error) when the batch executes.
 func (b *Batch) AddWithCallback[T any](
 	addr common.Address,
 	pack func() ([]byte, error),
@@ -79,11 +56,8 @@ func (b *Batch) AddCall(
 	return b.Add(addr, pack, func(data []byte) ([]byte, error) { return data, nil })
 }
 
-// The package-level functions below are deprecated forwarding shims kept for
-// compatibility. Each is marked //go:fix inline: plain `go fix` rewrites the
-// non-generic AddCall automatically, and the generic ones too once the inline
-// analyzer supports type-parameter inference. Until then, migrate all three
-// with:
+// Deprecated package-level shims for the pre-method API, marked //go:fix
+// inline. Until `go fix` learns generic inlining, migrate with:
 //
 //	go run github.com/0x0001/multicall/cmd/multicallfix@latest -fix ./...
 

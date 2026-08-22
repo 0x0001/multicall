@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/big"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 )
@@ -15,6 +16,35 @@ const (
 	// Panic(uint256) selector
 	panicSelector = 0x4e487b71
 )
+
+// Pre-built ABI arguments: abi.NewType parses the type string, so build once.
+var (
+	stringArgs = mustArgs("string")
+	uintArgs   = mustArgs("uint256")
+)
+
+func mustArgs(typeName string) abi.Arguments {
+	t, err := abi.NewType(typeName, typeName, nil)
+	if err != nil {
+		panic("multicall: invalid built-in ABI type " + typeName + ": " + err.Error())
+	}
+	return abi.Arguments{{Type: t}}
+}
+
+// panicCodes maps Solidity's reserved Panic(uint256) codes to descriptions.
+// https://docs.soliditylang.org/en/latest/control-structures.html#panic-via-assert-and-error-via-require
+var panicCodes = map[uint64]string{
+	0x00: "generic compiler-inserted panic",
+	0x01: "assertion failed",
+	0x11: "arithmetic overflow/underflow",
+	0x12: "division or modulo by zero",
+	0x21: "invalid enum value conversion",
+	0x22: "corrupted byte array encoding",
+	0x31: "call to uninitialized internal function pointer",
+	0x32: "call to zero-initialized variable of internal function type",
+	0x41: "memory allocation too large",
+	0x51: "array index out of bounds or pop on empty array",
+}
 
 var (
 	// ErrResultMissing result count does not match call count
@@ -43,8 +73,8 @@ func newCallFailedError(data []byte) *CallFailedError {
 	}
 }
 
-// decodeRevertReason decodes revert reason from error return data
-// Supports both Error(string) and Panic(uint256) standard formats
+// decodeRevertReason decodes Error(string) / Panic(uint256) revert data;
+// anything else renders as a custom error selector plus truncated payload.
 func decodeRevertReason(data []byte) string {
 	if len(data) < 4 {
 		return ""
@@ -61,45 +91,50 @@ func decodeRevertReason(data []byte) string {
 		if len(data) == 4 {
 			return fmt.Sprintf("custom error: 0x%08x", selector)
 		}
-		return fmt.Sprintf("custom error: 0x%08x (with data)", selector)
+		// Show at most 32 bytes of payload to keep the reason readable
+		payload := data[4:min(len(data), 36)]
+		return fmt.Sprintf("custom error: 0x%08x (data: 0x%x)", selector, payload)
 	}
 }
 
 // decodeErrorString decodes Error(string) revert data
 func decodeErrorString(data []byte) string {
-	stringType, _ := abi.NewType("string", "string", nil)
-	args := abi.Arguments{{Type: stringType}}
-	decoded, err := args.Unpack(data)
+	decoded, err := stringArgs.Unpack(data)
 	if err != nil || len(decoded) == 0 {
 		return ""
 	}
-	if reason, ok := decoded[0].(string); ok {
-		return reason
-	}
-	return ""
+	reason, _ := decoded[0].(string)
+	return reason
 }
 
 // decodePanicCode decodes Panic(uint256) revert data
 func decodePanicCode(data []byte) string {
-	uintType, _ := abi.NewType("uint256", "uint256", nil)
-	args := abi.Arguments{{Type: uintType}}
-	decoded, err := args.Unpack(data)
+	decoded, err := uintArgs.Unpack(data)
 	if err != nil || len(decoded) == 0 {
 		return "panic: unknown"
 	}
-	return fmt.Sprintf("panic code: %d", decoded[0])
+	code, ok := decoded[0].(*big.Int)
+	if !ok {
+		return "panic: unknown"
+	}
+	if code.IsUint64() {
+		u := code.Uint64()
+		if desc, known := panicCodes[u]; known {
+			return fmt.Sprintf("panic(0x%02x): %s", u, desc)
+		}
+	}
+	return fmt.Sprintf("panic(%s)", code)
 }
 
 // IsCallFailed checks if error is an individual call failure
 func IsCallFailed(err error) bool {
-	var callErr *CallFailedError
-	return errors.As(err, &callErr)
+	_, ok := errors.AsType[*CallFailedError](err)
+	return ok
 }
 
 // RevertReason extracts revert reason from error, returns empty string if not CallFailedError
 func RevertReason(err error) string {
-	var callErr *CallFailedError
-	if errors.As(err, &callErr) {
+	if callErr, ok := errors.AsType[*CallFailedError](err); ok {
 		return callErr.Reason
 	}
 	return ""

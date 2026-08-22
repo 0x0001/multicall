@@ -33,6 +33,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
 
 	"golang.org/x/tools/go/analysis"
@@ -49,27 +50,29 @@ var Analyzer = &analysis.Analyzer{
 
 func main() { singlechecker.Main(Analyzer) }
 
-// isDeprecatedFunc reports whether name is one of the deprecated
-// package-level functions eligible for rewriting.
+// deprecatedFuncs lists the deprecated package-level functions this tool
+// rewrites to their *Batch method equivalents.
 // Keep in sync with the //go:fix inline shims in generic.go: that directive
 // is the same migration knowledge expressed for plain `go fix`.
+// TestDeprecatedFuncsMatchGoFixShims turns drift between the two into a
+// test failure.
+var deprecatedFuncs = []string{"Add", "AddWithCallback", "AddCall"}
+
 func isDeprecatedFunc(name string) bool {
-	return name == "Add" || name == "AddWithCallback" || name == "AddCall"
+	return slices.Contains(deprecatedFuncs, name)
 }
 
-func run(pass *analysis.Pass) (interface{}, error) {
+func run(pass *analysis.Pass) (any, error) {
 	// remaining counts, per file, references to the multicall package that
 	// were not rewritten away: every package reference counts +1, and every
 	// rewritten deprecated call removes its own reference again. A file whose
 	// count reaches zero no longer needs the import.
 	remaining := make(map[*ast.File]int)
+	// sources caches each file's source text, read lazily on the first
+	// call site that needs rewriting.
 	sources := make(map[*ast.File][]byte)
 
 	for _, file := range pass.Files {
-		if src, err := pass.ReadFile(pass.Fset.Position(file.Pos()).Filename); err == nil {
-			sources[file] = src
-		}
-
 		ast.Inspect(file, func(n ast.Node) bool {
 			// Count references to the multicall package (import name uses).
 			if sel, ok := n.(*ast.SelectorExpr); ok {
@@ -87,14 +90,13 @@ func run(pass *analysis.Pass) (interface{}, error) {
 			// Unwrap explicit instantiation: multicall.Add[T](batch, ...).
 			// The type argument is dropped; T is fully inferable from the
 			// unpack/callback signatures, so the method call is equivalent.
-			sel, ok := call.Fun.(*ast.SelectorExpr)
+			fun := call.Fun
+			if idx, ok := fun.(*ast.IndexExpr); ok {
+				fun = idx.X
+			}
+			sel, ok := fun.(*ast.SelectorExpr)
 			if !ok {
-				if idx, isIdx := call.Fun.(*ast.IndexExpr); isIdx {
-					sel, ok = idx.X.(*ast.SelectorExpr)
-				}
-				if !ok {
-					return true
-				}
+				return true
 			}
 			fn, ok := pass.TypesInfo.Uses[sel.Sel].(*types.Func)
 			if !ok || fn.Pkg() == nil || fn.Pkg().Path() != pkgPath {
@@ -114,7 +116,12 @@ func run(pass *analysis.Pass) (interface{}, error) {
 			// "batch.Add(", keeping the remaining arguments' layout intact.
 			src, ok := sources[file]
 			if !ok {
-				return true // source unavailable
+				var err error
+				src, err = pass.ReadFile(pass.Fset.Position(file.Pos()).Filename)
+				if err != nil {
+					return true // source unavailable
+				}
+				sources[file] = src
 			}
 			arg0 := receiverText(pass.Fset, src, call.Args[0])
 			if arg0 == "" {
@@ -151,20 +158,26 @@ func run(pass *analysis.Pass) (interface{}, error) {
 			if err != nil || path != pkgPath {
 				continue
 			}
-			pass.Report(analysis.Diagnostic{
+			diag := analysis.Diagnostic{
 				Pos:      imp.Pos(),
 				End:      imp.End(),
 				Category: "rewrite",
 				Message:  "multicall import is no longer used",
-				SuggestedFixes: []analysis.SuggestedFix{{
+			}
+			// Delete the whole line only when the import sits alone on it;
+			// with several imports sharing a line (unformatted input), a
+			// line-wide edit would eat the neighbors, so report only.
+			if start := lineStart(pass.Fset, imp.Pos()); start == imp.Pos() {
+				diag.SuggestedFixes = []analysis.SuggestedFix{{
 					Message: "remove unused import",
 					TextEdits: []analysis.TextEdit{{
-						Pos:     lineStart(pass.Fset, imp.Pos()),
+						Pos:     start,
 						End:     imp.End(),
 						NewText: nil,
 					}},
-				}},
-			})
+				}}
+			}
+			pass.Report(diag)
 		}
 	}
 
@@ -174,7 +187,7 @@ func run(pass *analysis.Pass) (interface{}, error) {
 // isBatchValue reports whether typ is (or is named as, through an alias)
 // *multicall.Batch.
 func isBatchValue(typ types.Type) bool {
-	ptr, ok := typ.(*types.Pointer)
+	ptr, ok := types.Unalias(typ).(*types.Pointer)
 	if !ok {
 		return false
 	}

@@ -2,10 +2,7 @@ module github.com/0x0001/multicall
 
 go 1.27.0
 
-require (
-	github.com/ethereum/go-ethereum v1.17.5
-	golang.org/x/tools v0.49.0
-)
+require github.com/ethereum/go-ethereum v1.17.5
 
 require (
 	github.com/Microsoft/go-winio v0.6.2 // indirect
@@ -35,7 +32,6 @@ require (
 	go.opentelemetry.io/otel/metric v1.41.0 // indirect
 	go.opentelemetry.io/otel/trace v1.41.0 // indirect
 	golang.org/x/crypto v0.48.0 // indirect
-	golang.org/x/mod v0.39.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
 	golang.org/x/sys v0.47.0 // indirect
 )

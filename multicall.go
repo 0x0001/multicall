@@ -16,14 +16,14 @@ const DefaultMulticall3Address = "0xcA11bde05977b3631167028862bE2a173976CA11"
 
 // Default configuration values used by New.
 const (
-	DefaultBatchSize   = 30 // max calls per batch
-	DefaultConcurrency = 3  // concurrent batch count
+	defaultBatchSize   = 30 // max calls per batch
+	defaultConcurrency = 3  // concurrent batch count
 )
 
 var codec = bindings.NewMulticall3()
 
 // Multicall3 built-in pack/unpack functions for convenient access.
-// These can be used directly with multicall.Add without creating a codec instance.
+// These can be used directly with batch.Add without creating a codec instance.
 
 var (
 	// TryPack functions - encode method calls into calldata (return error on failure)
@@ -100,9 +100,8 @@ func WithAggregate() Option {
 	return func(c *Config) { c.Aggregate = true }
 }
 
-// New creates a Multicall client.
-// Non-positive BatchSize or Concurrency values (including zero) fall back to
-// the defaults instead of deadlocking or panicking at Execute time.
+// New creates a Multicall client. Non-positive BatchSize or Concurrency
+// falls back to the defaults.
 func New(caller Caller, opts ...Option) *Multicall {
 	config := Config{
 		Address:      common.HexToAddress(DefaultMulticall3Address),
@@ -113,10 +112,10 @@ func New(caller Caller, opts ...Option) *Multicall {
 	}
 
 	if config.BatchSize <= 0 {
-		config.BatchSize = DefaultBatchSize
+		config.BatchSize = defaultBatchSize
 	}
 	if config.Concurrency <= 0 {
-		config.Concurrency = DefaultConcurrency
+		config.Concurrency = defaultConcurrency
 	}
 	if config.Aggregate && config.AllowFailure {
 		log.Println("multicall: warning: AllowFailure has no effect when Aggregate is enabled")

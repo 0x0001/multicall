@@ -2,6 +2,7 @@ package multicall
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"slices"
 	"sync"
@@ -44,17 +45,13 @@ func (b *Batch) appendCall(addr common.Address, calldata []byte, resolve func(da
 	b.mu.Unlock()
 }
 
-// Execute executes all calls in the batch, automatically chunked and concurrent
-// Errors are dispatched to each Result/callback via resolve; return value only
-// reflects chunk-level RPC errors, or ctx.Err() if ctx was cancelled.
+// Execute executes all calls in the batch, chunked and concurrent.
+// It consumes the batch: a second Execute is a no-op unless more calls
+// were added in between.
 //
-// Execute consumes the batch: it takes the calls added so far and empties the
-// batch, so a second Execute is a no-op unless more calls were added in
-// between. It is safe to call Execute concurrently; exactly one invocation
-// receives a given batch of calls.
-//
-// If ctx is cancelled while chunks are still queued, the unstarted chunks are
-// resolved with ctx.Err() instead of issuing their RPCs.
+// The returned error joins chunk-level RPC errors — and ctx.Err() when
+// cancelled — while individual call failures surface in each call's Result
+// or callback instead.
 func (b *Batch) Execute(ctx context.Context) error {
 	b.mu.Lock()
 	calls := b.calls
@@ -65,32 +62,29 @@ func (b *Batch) Execute(ctx context.Context) error {
 		return nil
 	}
 
-	chunks := chunk(calls, b.mc.config.BatchSize)
-
 	// Single batch: execute directly without concurrency overhead
-	if len(chunks) == 1 {
-		return b.executeChunk(ctx, chunks[0])
+	if len(calls) <= b.mc.config.BatchSize {
+		return b.executeChunk(ctx, calls)
 	}
+
+	size := b.mc.config.BatchSize
+	chunks := slices.Collect(slices.Chunk(calls, size))
 
 	var wg sync.WaitGroup
 	// Channel semaphore controls concurrency
 	sem := make(chan struct{}, b.mc.config.Concurrency)
-
-	// Collect chunk-level errors
-	errs := make([]error, len(chunks))
+	errs := make([]error, len(chunks)) // each goroutine writes its own slot, no lock needed
 
 	for i, ch := range chunks {
-		// Acquire the semaphore, or stop early on cancellation and resolve
-		// the chunks that never start with ctx.Err() instead of queueing
-		// them up to fail one by one against a dead context.
+		// Acquire the semaphore, or stop on cancellation and resolve
+		// the never-started calls with ctx.Err().
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
-			for _, pending := range chunks[i:] {
-				resolveError(pending, ctx.Err())
-			}
-			wg.Wait() // let in-flight chunks resolve before returning
-			return ctx.Err()
+			err := ctx.Err()
+			resolveError(calls[i*size:], err)
+			wg.Wait()                                // let in-flight chunks resolve before returning
+			return errors.Join(append(errs, err)...) // keep already-failed chunk errors
 		}
 		wg.Go(func() {
 			defer func() { <-sem }() // Release semaphore
@@ -100,13 +94,8 @@ func (b *Batch) Execute(ctx context.Context) error {
 
 	wg.Wait()
 
-	// Return first chunk-level error (if any)
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	// errors.Join skips nils and returns nil when every chunk succeeded.
+	return errors.Join(errs...)
 }
 
 // executeChunk executes a single chunk using the configured aggregate method
@@ -161,14 +150,4 @@ func (b *Batch) executeAggregate(ctx context.Context, calls []call) error {
 		c.resolve(output.ReturnData[i], nil)
 	}
 	return nil
-}
-
-// chunk splits calls into chunks of size.
-// size must be positive; Config is normalized in New, so this always holds.
-func chunk(calls []call, size int) [][]call {
-	chunks := make([][]call, 0, (len(calls)+size-1)/size)
-	for c := range slices.Chunk(calls, size) {
-		chunks = append(chunks, c)
-	}
-	return chunks
 }

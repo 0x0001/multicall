@@ -4,15 +4,10 @@ A Go library for batch calling Ethereum contracts using Multicall3 and abigen v2
 
 ## Features
 
-- **Type-safe** contract calls with abigen v2 generated code
-- **Generic `Result[T]`** for compile-time type safety, no type assertions needed
-- **Generic methods on `Batch`** (`batch.Add(...)`) — powered by Go 1.27 type-parameterized methods
-- **Works with any contract** - compatible with all abigen v2 bindings
-- **Automatic chunking** - large batches are split automatically
-- **Concurrent execution** - chunks run in parallel for better performance
-- **Simple API** - just pass `TryPack*` and `Unpack*` functions
-- **Revert reason decoding** for debugging failed calls
-- **One-command migration** - the bundled `multicallfix` tool rewrites old `multicall.Add(batch, ...)` call sites automatically
+- Type-safe contract calls with any abigen v2 binding
+- Generic `batch.Add(...)` returning `Result[T]` (Go 1.27)
+- Automatic chunking and concurrent execution
+- Revert reason decoding
 
 ```bash
 go get github.com/0x0001/multicall
@@ -62,21 +57,13 @@ func main() {
 
 ## Migrating from v0.0.x
 
-Earlier versions exposed `Add`, `AddWithCallback` and `AddCall` as package-level generic functions taking the batch as their first argument (`multicall.Add(batch, ...)`), because Go did not yet allow methods to have type parameters. Go 1.27 lifted that restriction, so these are now methods on `*Batch`. Note that this version requires a Go 1.27+ toolchain — modules on older toolchains must stay on v0.0.x.
-
-The old package-level functions still work but are deprecated. Run the bundled fixer once in your own module to rewrite every call site automatically (it also removes the `multicall` import from files that no longer need it):
+`Add`, `AddWithCallback` and `AddCall` are now methods on `*Batch` instead of package-level functions (requires a Go 1.27+ toolchain). The old functions still work but are deprecated; rewrite call sites with the bundled fixer:
 
 ```bash
 go run github.com/0x0001/multicall/cmd/multicallfix@latest -fix ./...
 ```
 
-```go
-// before                                          // after
-usdtName := multicall.Add(batch, usdtAddr,    →    usdtName := batch.Add(usdtAddr,
-    erc20.TryPackName, erc20.UnpackName)                erc20.TryPackName, erc20.UnpackName)
-```
-
-Why not plain `go fix ./...`? The deprecated shims are marked `//go:fix inline`, but the inline analyzer in current Go toolchains does not yet support type-parameter inference on generic call sites, so plain `go fix` only rewrites the non-generic `AddCall`. The shims keep their directives so that plain `go fix` picks them up automatically once the toolchain gains generic inlining; until then, `multicallfix` covers all three functions.
+Behavior changes: `Execute` consumes the batch (a second `Execute` is a no-op), failed chunks are joined with `errors.Join`, and revert-reason formatting changed.
 
 ## Usage Patterns
 
