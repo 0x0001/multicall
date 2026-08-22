@@ -24,22 +24,10 @@ func (b *Batch) Add[T any](
 	unpack func([]byte) (T, error),
 ) *Result[T] {
 	r := &Result[T]{}
-
-	calldata, err := pack()
-	if err != nil {
-		r.Err = err
-		return r
-	}
-
-	b.appendCall(addr, calldata, func(data []byte, err error) {
-		if err != nil {
-			r.Err = err
-			return
-		}
-		r.Value, r.Err = unpack(data)
-		r.Ok = r.Err == nil
+	b.AddWithCallback(addr, pack, unpack, func(v T, err error) {
+		r.Value, r.Err = v, err
+		r.Ok = err == nil
 	})
-
 	return r
 }
 
@@ -88,24 +76,7 @@ func (b *Batch) AddCall(
 	addr common.Address,
 	pack func() ([]byte, error),
 ) *Result[[]byte] {
-	r := &Result[[]byte]{}
-
-	calldata, err := pack()
-	if err != nil {
-		r.Err = err
-		return r
-	}
-
-	b.appendCall(addr, calldata, func(data []byte, err error) {
-		if err != nil {
-			r.Err = err
-			return
-		}
-		r.Value = data
-		r.Ok = true
-	})
-
-	return r
+	return b.Add(addr, pack, func(data []byte) ([]byte, error) { return data, nil })
 }
 
 // The package-level functions below are deprecated forwarding shims kept for

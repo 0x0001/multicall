@@ -51,6 +51,8 @@ func main() { singlechecker.Main(Analyzer) }
 
 // isDeprecatedFunc reports whether name is one of the deprecated
 // package-level functions eligible for rewriting.
+// Keep in sync with the //go:fix inline shims in generic.go: that directive
+// is the same migration knowledge expressed for plain `go fix`.
 func isDeprecatedFunc(name string) bool {
 	return name == "Add" || name == "AddWithCallback" || name == "AddCall"
 }
@@ -169,13 +171,14 @@ func run(pass *analysis.Pass) (interface{}, error) {
 	return nil, nil
 }
 
-// isBatchValue reports whether typ is (or is named as) *multicall.Batch.
+// isBatchValue reports whether typ is (or is named as, through an alias)
+// *multicall.Batch.
 func isBatchValue(typ types.Type) bool {
 	ptr, ok := typ.(*types.Pointer)
 	if !ok {
 		return false
 	}
-	named, ok := ptr.Elem().(*types.Named)
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == pkgPath && named.Obj().Name() == "Batch"
 }
 

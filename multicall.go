@@ -14,6 +14,12 @@ import (
 // DefaultMulticall3Address is the standard deployment address for Multicall3 contract (universal across all EVM chains)
 const DefaultMulticall3Address = "0xcA11bde05977b3631167028862bE2a173976CA11"
 
+// Default configuration values used by New.
+const (
+	DefaultBatchSize   = 30 // max calls per batch
+	DefaultConcurrency = 3  // concurrent batch count
+)
+
 var codec = bindings.NewMulticall3()
 
 // Multicall3 built-in pack/unpack functions for convenient access.
@@ -85,35 +91,35 @@ func WithConcurrency(n int) Option {
 
 // WithAllowFailure sets whether to allow individual call failures by default
 func WithAllowFailure(allow bool) Option {
-	return func(c *Config) {
-		if c.Aggregate && allow {
-			log.Println("multicall: warning: AllowFailure has no effect when Aggregate is enabled")
-		}
-		c.AllowFailure = allow
-	}
+	return func(c *Config) { c.AllowFailure = allow }
 }
 
 // WithAggregate uses the aggregate method instead of aggregate3.
 // Aggregate reverts the entire batch if any single call fails.
 func WithAggregate() Option {
-	return func(c *Config) {
-		if c.AllowFailure {
-			log.Println("multicall: warning: AllowFailure has no effect when Aggregate is enabled")
-		}
-		c.Aggregate = true
-	}
+	return func(c *Config) { c.Aggregate = true }
 }
 
-// New creates a Multicall client
+// New creates a Multicall client.
+// Non-positive BatchSize or Concurrency values (including zero) fall back to
+// the defaults instead of deadlocking or panicking at Execute time.
 func New(caller Caller, opts ...Option) *Multicall {
 	config := Config{
 		Address:      common.HexToAddress(DefaultMulticall3Address),
-		BatchSize:    30,
-		Concurrency:  3,
 		AllowFailure: true,
 	}
 	for _, opt := range opts {
 		opt(&config)
+	}
+
+	if config.BatchSize <= 0 {
+		config.BatchSize = DefaultBatchSize
+	}
+	if config.Concurrency <= 0 {
+		config.Concurrency = DefaultConcurrency
+	}
+	if config.Aggregate && config.AllowFailure {
+		log.Println("multicall: warning: AllowFailure has no effect when Aggregate is enabled")
 	}
 
 	return &Multicall{

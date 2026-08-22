@@ -3,6 +3,7 @@ package multicall
 import (
 	"context"
 	"math/big"
+	"slices"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -44,10 +45,20 @@ func (b *Batch) appendCall(addr common.Address, calldata []byte, resolve func(da
 }
 
 // Execute executes all calls in the batch, automatically chunked and concurrent
-// Errors are dispatched to each Result/callback via resolve; return value only reflects chunk-level RPC errors
+// Errors are dispatched to each Result/callback via resolve; return value only
+// reflects chunk-level RPC errors, or ctx.Err() if ctx was cancelled.
+//
+// Execute consumes the batch: it takes the calls added so far and empties the
+// batch, so a second Execute is a no-op unless more calls were added in
+// between. It is safe to call Execute concurrently; exactly one invocation
+// receives a given batch of calls.
+//
+// If ctx is cancelled while chunks are still queued, the unstarted chunks are
+// resolved with ctx.Err() instead of issuing their RPCs.
 func (b *Batch) Execute(ctx context.Context) error {
 	b.mu.Lock()
 	calls := b.calls
+	b.calls = nil
 	b.mu.Unlock()
 
 	if len(calls) == 0 {
@@ -69,13 +80,22 @@ func (b *Batch) Execute(ctx context.Context) error {
 	errs := make([]error, len(chunks))
 
 	for i, ch := range chunks {
-		wg.Add(1)
-		sem <- struct{}{} // Acquire semaphore
-		go func(idx int, calls []call) {
-			defer wg.Done()
+		// Acquire the semaphore, or stop early on cancellation and resolve
+		// the chunks that never start with ctx.Err() instead of queueing
+		// them up to fail one by one against a dead context.
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			for _, pending := range chunks[i:] {
+				resolveError(pending, ctx.Err())
+			}
+			wg.Wait() // let in-flight chunks resolve before returning
+			return ctx.Err()
+		}
+		wg.Go(func() {
 			defer func() { <-sem }() // Release semaphore
-			errs[idx] = b.executeChunk(ctx, calls)
-		}(i, ch)
+			errs[i] = b.executeChunk(ctx, ch)
+		})
 	}
 
 	wg.Wait()
@@ -143,15 +163,12 @@ func (b *Batch) executeAggregate(ctx context.Context, calls []call) error {
 	return nil
 }
 
-// chunk splits calls into chunks of size
+// chunk splits calls into chunks of size.
+// size must be positive; Config is normalized in New, so this always holds.
 func chunk(calls []call, size int) [][]call {
-	if size <= 0 {
-		size = 30
-	}
-	var chunks [][]call
-	for i := 0; i < len(calls); i += size {
-		end := min(i+size, len(calls))
-		chunks = append(chunks, calls[i:end])
+	chunks := make([][]call, 0, (len(calls)+size-1)/size)
+	for c := range slices.Chunk(calls, size) {
+		chunks = append(chunks, c)
 	}
 	return chunks
 }
