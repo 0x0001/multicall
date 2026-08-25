@@ -78,6 +78,10 @@ func main() {
 	fmt.Printf("USDC: %s (%s)\n", usdcName.Value, usdcSymbol.Value)
 	fmt.Printf("WETH: %s (decimals: %d)\n", wethName.Value, wethDecimals.Value)
 
+	// Every result knows the block its chunk landed on
+	fmt.Printf("Read at block: %s (hash 0x%s)\n",
+		usdtName.Block.Number, common.Bytes2Hex(usdtName.Block.Hash[:]))
+
 	// Check for individual call failures
 	if !usdtName.Ok {
 		log.Printf("USDT name failed: %v", usdtName.Err)

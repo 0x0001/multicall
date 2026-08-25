@@ -49,6 +49,13 @@ var panicCodes = map[uint64]string{
 var (
 	// ErrResultMissing result count does not match call count
 	ErrResultMissing = errors.New("multicall: result missing from response")
+	// ErrBatchInProgress is returned by Execute and Retry when another
+	// Execute or Retry on the same batch has not returned yet.
+	ErrBatchInProgress = errors.New("multicall: batch execution already in progress")
+	// ErrBatchExecuted is returned by Execute on a batch that already ran
+	// and received no new calls since: the calls are consumed. Retry
+	// re-sends the failed ones instead.
+	ErrBatchExecuted = errors.New("multicall: batch already executed")
 )
 
 // CallFailedError error for individual call failure, includes revert reason (if any)

@@ -1,50 +1,95 @@
 package multicall
 
-import "github.com/ethereum/go-ethereum/common"
+import (
+	"math/big"
 
-// Result generic result container, read after Execute
+	"github.com/ethereum/go-ethereum/common"
+)
+
+// BlockInfo describes the block a chunk of calls landed in, as reported
+// by the Multicall contract.
+type BlockInfo struct {
+	// Number is the block number; nil when unavailable — the chunk's RPC
+	// failed, the call never went on chain (pack error), or the
+	// configured Method does not report blocks.
+	Number *big.Int
+	// Hash is the block hash; zero when the Method reports only the number.
+	Hash [32]byte
+}
+
+// Result generic result container, read after Execute.
 type Result[T any] struct {
 	Value T
 	Err   error
-	Ok    bool // Whether the call succeeded
+	Ok    bool // whether the call succeeded (exactly Err == nil)
+	// Block is the block its chunk landed in; see BlockInfo for when it
+	// is zero. A failed call still reports its block.
+	Block BlockInfo
 }
 
 // Add adds a call to the batch and returns a Result reference, readable
 // after Execute. pack is an abigen v2 TryPack* method, unpack its Unpack*.
+// If pack itself fails, the returned Result already carries the error —
+// no RPC is issued for it and Execute skips it.
 func (b *Batch) Add[T any](
 	addr common.Address,
 	pack func() ([]byte, error),
 	unpack func([]byte) (T, error),
 ) *Result[T] {
 	r := &Result[T]{}
-	b.AddWithCallback(addr, pack, unpack, func(v T, err error) {
-		r.Value, r.Err = v, err
-		r.Ok = err == nil
+	b.AddWithResult(addr, pack, unpack, func(res Result[T]) {
+		*r = res
 	})
 	return r
 }
 
+// AddWithResult adds a call whose callback receives the full Result —
+// including Block, the block the chunk landed on — when the batch
+// executes.
+//
+// Callbacks run on their chunk's goroutine, so callbacks of different
+// calls may fire concurrently: guard any state they share. A callback
+// must not panic: on a single-chunk batch the panic propagates out of
+// Execute (or Retry) — the batch stays usable, its unsettled calls are
+// not retried — while on a concurrent chunk it crashes the process.
+//
+// If pack itself fails, callback runs synchronously before AddWithResult
+// returns with the error already set, and no RPC is issued for the call.
+func (b *Batch) AddWithResult[T any](
+	addr common.Address,
+	pack func() ([]byte, error),
+	unpack func([]byte) (T, error),
+	callback func(Result[T]),
+) {
+	calldata, err := pack()
+	if err != nil {
+		callback(Result[T]{Err: err})
+		return
+	}
+
+	b.appendCall(addr, calldata, func(o callOutcome) {
+		if o.err != nil {
+			callback(Result[T]{Err: o.err, Block: o.block})
+			return
+		}
+		val, unpackErr := unpack(o.data)
+		callback(Result[T]{Value: val, Err: unpackErr, Ok: unpackErr == nil, Block: o.block})
+	})
+}
+
 // AddWithCallback adds a call whose callback receives the unpacked result
-// (or error) when the batch executes.
+// (or error) when the batch executes. Callbacks may fire concurrently and
+// must not panic; see AddWithResult for the contract. If pack itself
+// fails, callback runs synchronously before AddWithCallback returns
+// instead of waiting for Execute, and no RPC is issued for the call.
 func (b *Batch) AddWithCallback[T any](
 	addr common.Address,
 	pack func() ([]byte, error),
 	unpack func([]byte) (T, error),
 	callback func(T, error),
 ) {
-	calldata, err := pack()
-	if err != nil {
-		callback(*new(T), err)
-		return
-	}
-
-	b.appendCall(addr, calldata, func(data []byte, err error) {
-		if err != nil {
-			callback(*new(T), err)
-			return
-		}
-		val, unpackErr := unpack(data)
-		callback(val, unpackErr)
+	b.AddWithResult(addr, pack, unpack, func(r Result[T]) {
+		callback(r.Value, r.Err)
 	})
 }
 
@@ -53,8 +98,12 @@ func (b *Batch) AddCall(
 	addr common.Address,
 	pack func() ([]byte, error),
 ) *Result[[]byte] {
-	return b.Add(addr, pack, func(data []byte) ([]byte, error) { return data, nil })
+	return b.Add(addr, pack, passthroughUnpack)
 }
+
+// passthroughUnpack is AddCall's identity unpack: the raw return data is
+// the result.
+func passthroughUnpack(data []byte) ([]byte, error) { return data, nil }
 
 // Deprecated package-level shims for the pre-method API. Only the
 // non-generic AddCall carries //go:fix inline: on a generic shim that
