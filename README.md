@@ -7,6 +7,8 @@ A Go library for batch calling Ethereum contracts using Multicall3 and abigen v2
 - Type-safe contract calls with any abigen v2 binding
 - Generic `batch.Add(...)` returning `Result[T]` (Go 1.27)
 - Automatic chunking and concurrent execution
+- Retry of failed calls without re-sending successes
+- Per-result block info (`Result.Block`) for consistency checks
 - Revert reason decoding
 
 ```bash
@@ -23,14 +25,17 @@ import (
     "fmt"
     "log"
 
-    "github.com/0x0001/multicall/bindings"
     "github.com/0x0001/multicall"
+    "github.com/0x0001/multicall/bindings"
     "github.com/ethereum/go-ethereum/common"
     "github.com/ethereum/go-ethereum/ethclient"
 )
 
 func main() {
-    client, _ := ethclient.Dial("https://ethereum-rpc.publicnode.com")
+    client, err := ethclient.Dial("https://ethereum-rpc.publicnode.com")
+    if err != nil {
+        log.Fatal(err)
+    }
     mc := multicall.New(client)
     batch := mc.NewBatch()
 
@@ -45,7 +50,7 @@ func main() {
     usdtName := batch.Add(usdtAddr, erc20.TryPackName, erc20.UnpackName)
     usdcName := batch.Add(usdcAddr, erc20.TryPackName, erc20.UnpackName)
 
-    // Execute all calls in a single RPC request
+    // Execute the batch
     if err := batch.Execute(context.Background()); err != nil {
         log.Fatal(err)
     }
@@ -63,29 +68,11 @@ func main() {
 go run github.com/0x0001/multicall/cmd/multicallfix@latest -fix ./...
 ```
 
-Behavior changes: `Execute` consumes the batch (a second `Execute` is a no-op), failed chunks are joined with `errors.Join`, and revert-reason formatting changed.
+Behavior changes: `Execute` consumes the batch — a second `Execute` without new calls returns `ErrBatchExecuted` (`ErrBatchInProgress` while the first is still running; see [Retries](#retries)), failed chunks are joined with `errors.Join`, and revert-reason formatting changed. The default underlying method is now `tryBlockAndAggregate` (same semantics as `aggregate3`, plus block reporting — see [Underlying Method](#underlying-method)); `Result` gained a `Block` field and `WithAggregate()` is deprecated in favor of `WithMethod(MethodAggregate)`.
 
-## Usage Patterns
+## Callbacks
 
-The library provides two patterns for handling multicall results.
-
-### Pattern 1: Result-Based (`batch.Add`)
-
-Get a `Result` reference and read it after `Execute()`:
-
-```go
-result := batch.Add(contractAddr,
-    erc20.TryPackName,
-    erc20.UnpackName,
-)
-
-batch.Execute(context.Background())
-fmt.Println(result.Value) // access the result
-```
-
-### Pattern 2: Callback-Based (`batch.AddWithCallback`)
-
-Provide a callback that receives the result automatically:
+`AddWithCallback` pushes each unpacked result to a callback at Execute time instead of returning a `Result`:
 
 ```go
 batch.AddWithCallback(contractAddr,
@@ -100,8 +87,12 @@ batch.AddWithCallback(contractAddr,
     },
 )
 
-batch.Execute(context.Background()) // callback invoked automatically
+batch.Execute(context.Background()) // callbacks invoked
 ```
+
+`AddWithResult` is the callback variant receiving the full `Result`, `Block` included.
+
+Callbacks run on their chunk's goroutine, so callbacks of different calls may fire concurrently — guard any state they share. They must not panic: on a single-chunk batch the panic propagates out of `Execute` (or `Retry`); on a concurrent chunk it crashes the process.
 
 ## Generating Bindings for Your Contracts
 
@@ -120,21 +111,7 @@ abigen \
   --v2
 ```
 
-Then use it with multicall:
-
-```go
-import "github.com/user/project/mycontract"
-
-contract := mycontract.NewMyContract()
-
-result := batch.Add(contractAddr,
-    contract.TryPackMyMethod,
-    contract.UnpackMyMethod,
-)
-
-batch.Execute(context.Background())
-fmt.Println(result.Value)
-```
+Then instantiate it with `mycontract.NewMyContract()` and pass its `TryPack*`/`Unpack*` methods to `batch.Add` like any other binding.
 
 ## Configuration
 
@@ -146,18 +123,59 @@ mc := multicall.New(client,
     multicall.WithBatchSize(50),             // Max calls per batch (default: 30)
     multicall.WithConcurrency(5),            // Concurrent batches (default: 3)
     multicall.WithAllowFailure(false),       // Fail on individual errors (default: true)
+    multicall.WithLogger(myLogger),          // Diagnostics; nil logs nothing (default)
 )
 ```
 
-### Aggregate Method
+### Logging
 
-By default, the library uses `aggregate3` which returns per-call success/failure status. Use `WithAggregate()` to switch to the `aggregate` method, which reverts the entire batch if any single call fails:
+`WithLogger` wires a diagnostic logger; the default is fully silent. Successful chunks log at debug level (method, call count, block, duration); chunk failures, cancellations and short responses at warn. Adapting `log/slog` is two one-line methods:
 
 ```go
-mc := multicall.New(client, multicall.WithAggregate())
+type slogLogger struct{ l *slog.Logger }
+
+func (s slogLogger) Debugf(format string, args ...any) { s.l.Debug(fmt.Sprintf(format, args...)) }
+func (s slogLogger) Warnf(format string, args ...any)  { s.l.Warn(fmt.Sprintf(format, args...)) }
+
+mc := multicall.New(client, multicall.WithLogger(slogLogger{slog.Default()}))
 ```
 
-**Note:** `WithAggregate` is incompatible with `AllowFailure` — `aggregate` does not support per-call failure tolerance. A warning is logged if both are used together.
+### Underlying Method
+
+The library sends your calls through one of Multicall's aggregate methods, selected with `WithMethod`:
+
+```go
+mc := multicall.New(client,
+    multicall.WithMethod(multicall.MethodBlockAndAggregate),
+)
+```
+
+| Method | Failure semantics | Block info | Works on |
+|---|---|---|---|
+| `MethodTryBlockAndAggregate` *(default)* | failure tolerance via `AllowFailure` | ✅ | Multicall2+ |
+| `MethodBlockAndAggregate` | any failure reverts the whole chunk | ✅ | Multicall2+ |
+| `MethodAggregate3` | per-call tolerance via `AllowFailure` | ❌ | Multicall3 |
+| `MethodAggregate` | any failure reverts the whole chunk | number only | Multicall1+ |
+
+The default reports the block each chunk landed on, so every `Result` carries `Block` (see below). If the address you configured with `WithAddress` predates Multicall2, fall back to `MethodAggregate` — the greatest common denominator every Multicall variant supports.
+
+`AllowFailure` maps to `requireSuccess` with `MethodTryBlockAndAggregate` and to the per-call flag with `MethodAggregate3` — but under the library's single global setting, both methods behave identically: `true` isolates a failed call in its own `Result`, `false` reverts the whole chunk. The two methods would only differ for mixed per-call tolerance within one request, which the library has never exposed.
+
+`WithAggregate()` is deprecated; `WithMethod(MethodAggregate)` is the exact equivalent, and `go fix` rewrites old call sites.
+
+### Consistency & Failure Semantics
+
+Chunks run concurrently and may land on different blocks. Every `Result` (and every `AddWithResult` callback) carries `Result.Block` — the block its chunk landed on — so consistency is checkable after `Execute`:
+
+```go
+fmt.Println(result.Block.Number, result.Block.Hash)
+```
+
+Calls in the same chunk share one block. To force the whole batch to read a single block, pin it with `mc.NewBatchWithOpts(big.NewInt(18000000))`.
+
+`Block.Number` is nil when the call never landed on a block (failed chunk, pack error) or the method reports none (`MethodAggregate3`).
+
+With the default `AllowFailure=true`, a failed call surfaces as `CallFailedError` in its own `Result` — including the block it failed on — and the rest still succeeds. With `AllowFailure=false` (or a strict method), one failing call reverts its whole chunk: every `Result` in it carries that error, and `Execute` returns it joined.
 
 ## Advanced Usage
 
@@ -185,15 +203,7 @@ fmt.Println("Block:", blockNumber.Value)
 fmt.Println("Balance:", balance.Value)
 ```
 
-Available built-in methods: `TryPackGetBlockNumber`, `TryPackGetChainId`, `TryPackGetBasefee`, `TryPackGetCurrentBlockTimestamp`, `TryPackGetEthBalance`, `TryPackGetBlockHash`, `TryPackGetLastBlockHash`, and their corresponding `Unpack*` functions.
-
-### Query at Specific Block Height
-
-```go
-batch := mc.NewBatchWithOpts(big.NewInt(18000000))
-// ... add calls
-batch.Execute(context.Background())
-```
+All Multicall3 view methods are exposed as `TryPack*`/`Unpack*` package functions (block number/hash, chain id, basefee, timestamp, ETH balance, …).
 
 ### Raw Calls (No Decoding)
 
@@ -228,6 +238,10 @@ if !result.Ok {
     }
 }
 ```
+
+## Retries
+
+Transient failures — rate limits, timeouts, network blips — are worth re-sending; deterministic reverts usually are not. `Retry` re-sends exactly the calls that failed the last execution and writes the outcome back into the same `Result`s; the retry policy stays with you. The method docs carry the full semantics — callback re-entrancy, batch lifecycle, block reporting.
 
 ## License
 
