@@ -1,4 +1,4 @@
-.PHONY: generate clean help
+.PHONY: generate clean test lint help
 
 # ============================================================================
 # Configuration
@@ -43,7 +43,13 @@ clean: ## Remove generated bindings
 # Development helpers
 # ============================================================================
 
-lint: ## Run golangci-lint
+test: ## Vet and test the root module and the cmd/multicallfix submodule
+	@go vet ./... && go test ./...
+	@cd cmd/multicallfix && go vet ./... && go test ./...
+	@echo "✓ All tests passed"
+
+lint: ## Run golangci-lint (both modules)
 	@golangci-lint run ./...
+	@cd cmd/multicallfix && golangci-lint run ./...
 
 .DEFAULT_GOAL := help
