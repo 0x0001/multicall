@@ -123,7 +123,8 @@ func decodePanicCode(data []byte) string {
 			return fmt.Sprintf("panic(0x%02x): %s", u, desc)
 		}
 	}
-	return fmt.Sprintf("panic(%s)", code)
+	// Keep unknown codes in the same hex form as the known ones above.
+	return fmt.Sprintf("panic(0x%x)", code)
 }
 
 // IsCallFailed checks if error is an individual call failure
