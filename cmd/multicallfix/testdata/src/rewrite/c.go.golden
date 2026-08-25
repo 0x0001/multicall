@@ -1,0 +1,12 @@
+package rewrite
+
+import (
+	"fmt"
+)
+
+// blockImport: the rewritten call is the file's only multicall reference,
+// so the fix drops the import line from the block and keeps fmt.
+func blockImport() {
+	batch.AddCall(3, pack) // want `multicall\.AddCall is deprecated; use batch\.AddCall instead`
+	fmt.Println()
+}

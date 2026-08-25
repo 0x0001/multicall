@@ -56,16 +56,18 @@ func (b *Batch) AddCall(
 	return b.Add(addr, pack, func(data []byte) ([]byte, error) { return data, nil })
 }
 
-// Deprecated package-level shims for the pre-method API, marked //go:fix
-// inline. Until `go fix` learns generic inlining, migrate with:
+// Deprecated package-level shims for the pre-method API. Only the
+// non-generic AddCall carries //go:fix inline: on a generic shim that
+// directive makes `go fix` drop the type argument (multicall.Add[T](...)
+// becomes batch.Add(...) with T uninferrable from a nil unpack), emitting
+// code that no longer compiles. Migrate the generic call sites with:
 //
 //	go run github.com/0x0001/multicall/cmd/multicallfix@latest -fix ./...
 
 // Add adds a call to the batch, returns a Result reference.
 //
-// Deprecated: Use (*Batch).Add instead.
-//
-//go:fix inline
+// Deprecated: Use (*Batch).Add instead; migrate with cmd/multicallfix
+// (see the shim note above).
 func Add[T any](
 	b *Batch,
 	addr common.Address,
@@ -77,9 +79,8 @@ func Add[T any](
 
 // AddWithCallback adds a call to the batch, automatically dispatches results via callback on Execute.
 //
-// Deprecated: Use (*Batch).AddWithCallback instead.
-//
-//go:fix inline
+// Deprecated: Use (*Batch).AddWithCallback instead; migrate with
+// cmd/multicallfix (see the shim note above).
 func AddWithCallback[T any](
 	b *Batch,
 	addr common.Address,

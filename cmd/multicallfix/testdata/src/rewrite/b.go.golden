@@ -1,0 +1,8 @@
+package rewrite
+
+// onlyDeprecated: every multicall reference in this file is a rewritten
+// deprecated call, so the fix removes the import line with them.
+func onlyDeprecated() {
+	batch.Add(1, pack, unpackString) // want `multicall\.Add is deprecated; use batch\.Add instead`
+	batch.AddCall(2, pack)           // want `multicall\.AddCall is deprecated; use batch\.AddCall instead`
+}
